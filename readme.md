@@ -1,323 +1,73 @@
-Below is a **README.md** file tailored for the [onprem-secure-sharing-scripts](https://github.com/dataanchor/onprem-secure-sharing-scripts) repository. It explains how to **directly download** the two scripts—**`setup_minio.sh`** and **`setup_onprem.sh`**—using `curl`, outlines prerequisites, and provides usage details for each script.
+# FenixPyre on-prem server
 
----
+Use release 2.2.1 for a fresh installation on Linux AMD64. The default setup runs on one VM. Existing MinIO deployments need a separate migration plan. These instructions do not upgrade an existing installation.
 
-```markdown
-# 🚀 Fenixpyre On-Prem Secure Sharing Scripts
+## Before you start
 
-This repository contains two Bash scripts to automate the setup of **MinIO** and the **Fenixpyre On-Prem Secure Sharing Service**:
-
-1. **`setup_minio.sh`**  
-   - Provisions a TLS-enabled MinIO instance via Docker Compose.  
-   - Optionally obtains TLS certificates from Let's Encrypt or allows manual placement.
-
-2. **`setup_onprem.sh`**  
-   - Sets up the Fenixpyre On-Prem Secure Sharing Service (including mTLS certificates, optional public TLS, Docker Compose deployment).  
-   - Performs initial health checks on both the public (TLS) and private (mTLS) APIs.
-
----
-
-## 📋 Prerequisites
-
-- **Linux environment** with Bash.
-- **Docker** and **Docker Compose** installed.
-- **curl** for downloading the scripts.
-- **Certbot** (if you plan to automatically generate TLS certificates via Let's Encrypt).
-
-> **⚠️ Firewall:**  
-> Ensure the server's ports 80/443 are open for certificate validation (if using Let's Encrypt). If you're using internal CA-signed certs, you can place them manually.
-
----
-
-## 📥 Installation
-
-You can **directly download** each script using `curl`:
-
-### 1. Download `setup_minio.sh`
+Use a permanent installation directory. Download the installer from the official repository.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dataanchor/onprem-secure-sharing-scripts/scripts/setup_minio.sh -o setup_minio.sh
-chmod +x setup_minio.sh
+curl -fsSL https://raw.githubusercontent.com/dataanchor/onprem-secure-sharing-scripts/main/setup_onprem.sh -o setup_onprem.sh
 ```
 
-### 2. Download `setup_onprem.sh`
+Copy the installation token from the dashboard. In Bash, run this command and paste the token at the hidden prompt. Clear it with `unset INSTALL_TOKEN` after installation.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dataanchor/onprem-secure-sharing-scripts/scripts/setup_onprem.sh -o setup_onprem.sh
-chmod +x setup_onprem.sh
+read -rsp "Installation token: " INSTALL_TOKEN && echo && test -n "$INSTALL_TOKEN"
 ```
 
----
+Both setups register with production services and pull images from GHCR by digest. [Storage licences and MPL source code](https://github.com/dataanchor/onprem-secure-sharing-scripts/releases/download/seaweedfs-4.57-r3/r3-licences.zip).
 
-## 🛠️ Usage
+### Storage protection before installation
 
-### Setting Up MinIO
+The VM administrator is responsible for enabling and verifying encryption at rest. Cover the operating system, Docker data, storage mounts, swap, snapshots and backups. Keep the evidence with your infrastructure records. The installers check host FIPS mode but do not verify disk encryption or require an evidence file.
 
-1. **Run the Script:**
+### Internal service certificates
 
-   ```bash
-   sudo ./setup_minio.sh
-   ```
-   
-   The script presents a menu with the following options:
-   - **1) Setup MinIO**: Full setup process
-   - **2) Setup Certificate Renewal**: Configure certificate renewal for an existing MinIO instance
-   - **3) Exit**: Exit the script
-   
-2. **Follow Prompts:**
-   - **Domain Name**: e.g., `minio.onpremsharing.example.com` (default)
-   - **MinIO Root User** and **Password**.
-   - **TLS Certificate**: Choose between auto-generation with Let's Encrypt or manual placement.
-   
-3. **Docker Compose Deployment:**
-   - The script creates a `docker-compose.yaml` in `./minio/` (relative to the script location).
-   - **MinIO** starts on **port 443** (internally mapped from container port `9000`).
+PostgreSQL has no TCP listener. The database gateway authenticates the connector with mutual TLS 1.3, then forwards to a private Unix socket where PostgreSQL enforces SCRAM. Gotenberg 8.40.0 binds to loopback in a namespace shared only with its gateway. Both gateways use the connector image and require Go FIPS mode. Neither gateway publishes a host port. The underlying native file-encryption library still requires independent review.
 
-4. **Health Check**:
-   - The script verifies the endpoint at `https://<MINIO_DOMAIN>/minio/health/ready` to ensure MinIO is up and running.
+On a fresh install, systemd checks certificates daily at 03:15 local time and after missed runs. It rotates the 365-day client and gateway identities 30 days before expiry. On single-VM installs it also checks the separate 825-day storage certificate. Keys stay under /etc/postauth/sharing. Allow a short interruption when the affected gateways or storage and the connector restart. PostgreSQL data and public certificates are unchanged. Monitor postauth-internal-tls.timer and journalctl -u postauth-internal-tls.service. If a health check fails, the job attempts to restore the previous set and reports failure. Inspect the service log before retrying. Run setup_onprem.sh --verify and test a file transfer and Office preview after recovery.
 
-> **✅ Result**: MinIO is available at `https://<MINIO_DOMAIN>` with TLS.
+## Single VM (default for fresh installations)
 
-#### Certificate Renewal for MinIO
+Run `sudo bash setup_onprem.sh "$INSTALL_TOKEN"` for the interactive setup. Enter one sharing hostname. Storage needs no public DNS record or customer-provided certificate. The explicit `--single-vm` flag still works. Specifying `--target-version 2.2.1` alone also selects one VM.
 
-If you choose Let's Encrypt for certificates, the script automatically configures renewal:
+Point one DNS record such as `sharing.example.com` to the new VM. Clients must be able to reach this name. Allow HTTPS on 443, restrict mTLS port 8080 to authorized callers, and allow HTTP on 80 for Certbot standalone challenges if using Let's Encrypt. Check access to Docker Hub and GHCR.
 
-- A daily cron job runs certbot with the `--quiet` option (minimizes output, showing only errors)
-- A custom deploy hook runs after successful renewal to:
-  - Copy new certificates to MinIO
-  - Restart the MinIO container
-  - Log the renewal event to `./minio/certificate-renewal.log`
+Mount the data disk persistently before setup and confirm the mount with `findmnt /mnt/storage`. From a clean, permanent installation folder run only the sharing installer. Pass the installation token from the dashboard as the final argument.
 
-To manually force certificate renewal for testing:
+```sh
+sudo bash setup_onprem.sh --data-dir /mnt/storage/objects --letsencrypt "$INSTALL_TOKEN"
+sudo bash setup_onprem.sh --verify
+```
+
+The connector serves HTTPS directly on port 443. It must proxy client file transfers, including desktop and Outlook uploads. A connector that returns internal S3 URLs to clients is incompatible. The installer generates storage credentials and configures bucket `data` before starting sharing. Only the connector joins the private Docker network at `storage-service.internal:8333`. Storage and PostgreSQL publish no host ports. The connector uses mutual TLS on an isolated network for document previews. Only the gateway can reach the renderer on its shared loopback interface. No preview port is published.
+
+For `--manual-tls`, supply `server.crt` and `server.key` under `fenixpyre-onprem-secure-sharing/certs/ssl/` for sharing. Keep keys and backups private.
+
+Fresh single-VM installations keep the private storage certificate under /etc/postauth/sharing/storage/internal-tls. Older installations using minio/certs/minio still require their existing manual renewal procedure. The timer does not replace public certificate management on a separate storage VM.
+
+Run verification from the original working directory. Check upload and download from an external client. Preserve legacy two-domain installs as they are. This profile does not support converting existing installs or in-place upgrades. If setup fails after storage starts, preserve both deployment directories, the database volume and the data disk. Inspect each Compose project's logs before retrying.
+
+## Separate VMs (`--two-vm`)
+
+On the storage VM, download the storage installer and renewal check. The filenames are retained for compatibility.
 
 ```bash
-sudo certbot renew --cert-name your-minio-domain.com --deploy-hook /path/to/minio/scripts/cert-deploy-hook.sh --force-renewal --verbose
+curl -fsSL https://raw.githubusercontent.com/dataanchor/onprem-secure-sharing-scripts/main/setup_minio.sh -o setup_minio.sh
+curl -fsSL https://raw.githubusercontent.com/dataanchor/onprem-secure-sharing-scripts/main/validate_minio_renewal.sh -o validate_minio_renewal.sh
 ```
 
----
+1. Use Linux AMD64 with outbound HTTPS to GHCR and its download hosts. Setup pulls the exact image digest automatically unless already cached. Use a clean directory. Keep existing MinIO data separate.
+2. Run `sudo bash setup_minio.sh --letsencrypt` or place the certificate chain and key at `minio/certs/minio/public.crt` and `minio/certs/minio/private.key` and run `sudo bash setup_minio.sh --manual-tls`. The default connector access key is `storage-connector`. Keep the connector access key and secret in a secure location.
+3. Run `sudo bash setup_minio.sh --verify`. For Let's Encrypt, also run `sudo bash validate_minio_renewal.sh` from the same directory. This checks the installed certificate and weekly copy job. Test actual renewal separately.
+4. On the connector VM run `sudo bash setup_onprem.sh --two-vm "$INSTALL_TOKEN"` for a fresh install. Pass --two-vm even if specifying version 2.2.1. Supply the same storage hostname without a scheme or port, the dedicated bucket and the connector credentials. Do not use the bootstrap administrator. Existing setup reuse keeps the old storage location and does not migrate data.
+5. Verify DNS and HTTPS port 443 from the connector container and direct clients. Install the CA in each trust store for private PKI. Preserve the hostname on signed requests.
 
-### Setting Up the Fenixpyre On-Prem Secure Sharing Service
+## Storage capacity
 
-1. **Run the Script:**
+For either layout, pass `--data-dir /mnt/storage/objects` during fresh setup on the VM that hosts storage. Omit it to use `minio/data`. Choose an absolute path with an existing parent and a new or empty root-owned directory. Avoid symlinks. Back up the hidden mount marker with the data. A missing marker blocks startup and verification. This option does not move existing objects.
 
-   ```bash
-   sudo ./setup_onprem.sh
-   ```
+The storage-service sizes the volume count automatically from the selected filesystem and uses 3 GiB volumes so metadata and file data can both be allocated on smaller disks. The volume size does not limit individual file size. Fresh installs require 9 GiB free above the 5% reserve for two metadata volumes and one data volume. Allow at least 27 GiB above the reserve for two metadata volumes and seven data volumes. This removes the default ten-volume limit. To add capacity, expand that disk and its filesystem. Check available space with `df -h /mnt/storage/objects` (or `df -h minio/data` for the default) from the installation directory.
 
-   The script presents a menu with the following options:
-   - **1) Full Setup**: Complete installation and configuration
-   - **2) Verify Deployment**: Check health of public and private APIs
-   - **3) Extract Credentials**: Display stored credentials
-   - **4) Create Credentials File**: Generate a new credentials file
-   - **5) Setup Certificate Renewal**: Configure certificate renewal for an existing deployment
-
-2. **Place mTLS Certificates**:  
-   - The script prompts you to put your mTLS (private API) certificates (`server.crt`, `server.key`, `ca.crt`) in `./onpremsharing/certs/mtls/`.
-
-3. **Obtain or Place TLS Certificate** (for the public API):
-   - Similar to the MinIO script, you can opt for a Let's Encrypt certificate or place your own in `./onpremsharing/certs/ssl/`.
-
-4. **Configuration Details**:
-   - The script collects **PostgreSQL** and **MinIO** credentials
-   - **HMAC Secret** and **Sharing Service Token** are automatically generated using secure random values
-   - Generates `config.yaml` and a Docker Compose file in `./onpremsharing/`.
-
-5. **Docker Compose Deployment**:
-   - Launches containers (PostgreSQL + Fenixpyre On-Prem Secure Sharing) with `docker-compose up -d`.
-   - **Public API** on port **443**, **private API** on port **8080** (mTLS).
-
-6. **Health Checks**:
-   - **Public** (TLS) endpoint: `https://<ONPREM_DOMAIN>/health`  
-   - **Private** (mTLS) endpoint: tested on `https://<VM_PUBLIC_IP>:8080/health` using the server's own certificates.
-
-#### Certificate Renewal for OnPrem Service
-
-If you choose Let's Encrypt for certificates, the script sets up automatic renewal:
-
-- A daily cron job runs at 3:00 AM to check and renew certificates if needed
-- A deploy hook handles certificate updates and container restart
-- Renewal events are logged to `./onpremsharing/certificate-renewal.log`
-
-To manually force certificate renewal for testing:
-
-```bash
-sudo certbot renew --cert-name your-onprem-domain.com --deploy-hook /path/to/onpremsharing/scripts/cert-deploy-hook.sh --force-renewal --verbose
-```
-
----
-
-## 📝 Scripts Overview
-
-### `setup_minio.sh`
-1. **Domain Prompt**: `minio.onpremsharing.example.com` (default)
-2. **MinIO Credentials**: Root user/password
-3. **TLS**: Let's Encrypt (auto) or manual
-4. **Docker Compose**: Creates docker-compose.yaml in `./minio/`, starts MinIO on port 443
-5. **Health Check**: Script verifies readiness at `https://<MINIO_DOMAIN>/minio/health/ready`
-6. **Certificate Renewal**: Configures automated Let's Encrypt certificate renewal with `--quiet` flag
-
-### `setup_onprem.sh`
-1. **Domain Prompt**: `onpremsharing.example.com` (default)
-2. **mTLS Certificates**: Place server.crt, server.key, ca.crt in `./onpremsharing/certs/mtls/`
-3. **TLS**: Let's Encrypt (auto) or manual
-4. **MinIO Configuration**: Endpoint, access key, secret key, bucket name
-5. **Security Tokens**: Automatically generates HMAC secret and sharing service token
-6. **Docker Compose**: Creates docker-compose.yaml in `./onpremsharing/`, starts services
-7. **Health Checks**: Verifies both public API (TLS) and private API (mTLS)
-8. **Certificate Renewal**: Configures automated Let's Encrypt certificate renewal with `--quiet` flag
-
----
-
-## 🔄 Certificate Renewal Process
-
-Both scripts set up automatic certificate renewal if Let's Encrypt is used:
-
-1. **Cron Job**: Runs certbot daily to check certificate expiration
-2. **Deploy Hook**: After successful renewal, certificates are:
-   - Copied to the appropriate service location
-   - Service containers are restarted to load new certificates
-   - Events are logged for auditing
-3. **Logs**: All renewal activities are recorded in:
-   - `./minio/certificate-renewal.log` for MinIO
-   - `./onpremsharing/certificate-renewal.log` for OnPrem Service
-
-**Notes about certificate renewal:**
-- Both scripts use the `--quiet` flag in production to minimize output and only show errors
-- For manual testing, use `--verbose` to see detailed renewal information
-- The deploy hook only takes action when certificates for the specific domain are renewed
-
----
-
-## ⚠️ Known Issues and Troubleshooting
-
-1. **Port Conflicts**:  
-   If ports 80/443 are blocked by another service, Let's Encrypt certificate generation may fail.
-   
-2. **DNS Resolution**:  
-   Ensure your domain's DNS correctly points to the VM's public IP.
-
-3. **Permission Errors**:  
-   Use `sudo` if lacking permissions for writing to `/etc/letsencrypt` or installing packages.
-
-4. **Docker Compose Not Found**:  
-   Make sure you have installed Docker Compose on both VMs (for MinIO and On-Prem Service).
-
-5. **Certificate Renewal Failures**:  
-   If the automatic renewal process fails, check `/var/log/letsencrypt/letsencrypt.log` and the service-specific logs for details.
-
----
-
-## ❓ Frequently Asked Questions
-
-### Certificate Management
-
-**Q: How can I forcefully renew the certificates?**  
-A: You can force certificate renewal using the following commands:
-
-For MinIO:
-```bash
-sudo certbot renew --cert-name your-minio-domain.com --deploy-hook /path/to/minio/scripts/cert-deploy-hook.sh --force-renewal --verbose
-```
-
-For OnPrem Service:
-```bash
-sudo certbot renew --cert-name your-onprem-domain.com --deploy-hook /path/to/onpremsharing/scripts/cert-deploy-hook.sh --force-renewal --verbose
-```
-
-The `--force-renewal` flag forces renewal regardless of expiration date, and `--verbose` provides detailed output for troubleshooting.
-
-**Q: How do I check when my certificates will expire?**  
-A: You can check certificate expiration dates with:
-```bash
-sudo certbot certificates
-```
-This will list all certificates managed by certbot, including their expiration dates.
-
-**Q: Can I use my own certificates instead of Let's Encrypt?**  
-A: Yes, both scripts support manual certificate placement. When prompted for TLS options, select the manual option and place your certificates in the appropriate directories:
-- For MinIO: `./minio/certs/minio/private.key` and `./minio/certs/minio/public.crt`
-- For OnPrem Service: `./onpremsharing/certs/ssl/server.key` and `./onpremsharing/certs/ssl/server.crt`
-
-### Service Management
-
-**Q: How do I restart the services after making configuration changes?**  
-A: Navigate to the service directory and use Docker Compose:
-```bash
-# For MinIO
-cd ./minio
-sudo docker compose restart
-
-# For OnPrem Service
-cd ./onpremsharing
-sudo docker compose restart
-```
-
-**Q: How can I view the logs for the services?**  
-A: Use Docker Compose logs command:
-```bash
-# For MinIO
-cd ./minio
-sudo docker compose logs -f
-
-# For OnPrem Service
-cd ./onpremsharing
-sudo docker compose logs -f
-```
-
-**Q: Where are the application logs stored?**  
-A: Application logs are stored in the following locations:
-- **OnPrem Service**: `./onpremsharing/logs/` directory
-- **MinIO**: Logs are available through Docker Compose logs command
-- **PostgreSQL**: Logs are available through Docker Compose logs command
-
-You can also access these logs directly from the container:
-```bash
-# For OnPrem Service logs
-sudo docker exec onprem cat /app/logs/app.log
-
-# For MinIO logs
-sudo docker exec minio cat /var/log/minio/minio.log
-```
-
-**Q: Where can I find the certificate renewal logs?**  
-A: Certificate renewal logs are stored in multiple locations:
-- **Service-specific logs**: 
-  - MinIO: `./minio/certificate-renewal.log`
-  - OnPrem Service: `./onpremsharing/certificate-renewal.log`
-- **Certbot logs**: `/var/log/letsencrypt/letsencrypt.log`
-- **Cron job logs**: Check system logs with `grep CRON /var/log/syslog`
-
-### Security and Credentials
-
-**Q: Where are the HMAC secret and sharing service token stored?**  
-A: These are stored in:
-- The `config.yaml` file in the OnPrem service directory
-- A separate `onprem_details.txt` file for easy reference
-
-**Q: How can I change the MinIO credentials after initial setup?**  
-A: You can update the credentials in the `docker-compose.yaml` file and restart the service:
-```bash
-cd ./minio
-# Edit docker-compose.yaml to update MINIO_ROOT_USER and MINIO_ROOT_PASSWORD
-sudo docker compose down
-sudo docker compose up -d
-```
-
-**Q: How do I backup my configuration and data?**  
-A: For MinIO, backup the `./minio/data` directory. For OnPrem Service, backup:
-- `./onpremsharing/config.yaml`
-- `./onpremsharing/certs` directory
-- PostgreSQL data volume (requires Docker volume backup)
-
-### Integration and Usage
-
-**Q: Can I use the same MinIO instance for multiple OnPrem deployments?**  
-A: Yes, you can use a single MinIO instance for multiple OnPrem deployments by creating separate buckets for each deployment.
-
-**Q: How do I verify that my setup is working correctly?**  
-A: Both scripts include health check functionality. You can also manually verify:
-- MinIO: Visit `https://<MINIO_DOMAIN>/minio/health/ready`
-- OnPrem Public API: Visit `https://<ONPREM_DOMAIN>/health`
-- OnPrem Private API: Use curl with mTLS certificates to access `https://<VM_PUBLIC_IP>:8080/health`
-
----
+Setup and `--verify` require at least 6% free on the data filesystem. Below 5% free space, the storage-service marks volumes read-only. Restore at least 6% free space before retrying writes. Allow extra space for other services sharing the disk. The threshold does not guarantee a hard reserve.
